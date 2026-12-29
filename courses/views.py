@@ -10,7 +10,7 @@ from django.contrib.postgres.search import SearchVector
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files import File
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, Prefetch
 from django.http import JsonResponse, HttpResponse, HttpResponseForbidden
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth.decorators import login_required
@@ -22,7 +22,7 @@ from courses.forms import HomeworkForm, HomeworkFileFormSet
 from courses.models import Subject, Topic, TrainingSession, SimulatorConfig, Homework, Section, HomeworkResponseFile, \
     HomeworkComment, HomeworkFile
 from courses.generators import generate_tasks, get_picker
-from decorators import ajax_required
+from decorators import ajax_required, teacher_required, get_teacher_profile, get_student_profile
 from users.models import StudentGroup
 from users.forms import StudentProfileForm, StudentEditForm, PhoneFormSet
 from users.models import StudentProfile, TeacherProfile
@@ -199,6 +199,7 @@ def save_training_result(request):
         with transaction.atomic():
             session = TrainingSession.objects.create(
                 student=request.user,
+                homework=hw,
                 config_id=data.get('config_id'),
                 total_questions=data.get('total', 0),
                 solved_count=data.get('total', 0),
@@ -225,25 +226,28 @@ def get_homework_results_api(request, hw_id):
 
     is_student_owner = homework.student.user == request.user
 
-    is_teacher_owner = False
-    if hasattr(request.user, 'teacher_profile'):
-        if homework.teacher == request.user.teacher_profile:
-            is_teacher_owner = True
+    teacher = get_teacher_profile(request.user)
+    is_teacher_owner = bool(teacher) and homework.teacher == teacher
 
     if not (is_student_owner or is_teacher_owner):
         return JsonResponse({'error': 'Доступ запрещен'}, status=403)
 
-    session = TrainingSession.objects.filter(
-        student=homework.student.user,
-        config=homework.simulator_config,
-        end_time__isnull=False
-    ).order_by('-end_time').first()
+    if not homework.simulator_config_id:
+        return JsonResponse({'error': 'У задания нет тренажёра'}, status=400)
+
+    session = (TrainingSession.objects
+               .filter(homework=homework, end_time__isnull=False)
+               .order_by('-end_time').first())
+
+    if not session:  # сессии, созданные до появления FK
+        session = (TrainingSession.objects
+                   .filter(homework__isnull=True, student=homework.student.user,
+                           config=homework.simulator_config,
+                           end_time__isnull=False, end_time__gte=homework.created_at)
+                   .order_by('-end_time').first())
 
     if not session:
-        return JsonResponse({
-            'error': 'Сессия не найдена',
-            'details': f'Student ID: {homework.student.user.id}, Config ID: {homework.simulator_config.id}'
-        }, status=404)
+        return JsonResponse({'error': 'Сессия не найдена'}, status=404)
 
     return JsonResponse({
         'title': homework.title,
@@ -315,15 +319,20 @@ def get_configs(request):
 
 
 @login_required
+@teacher_required
 @require_GET
 def teacher_dashboard_view(request):
-    if request.user.role.slug != 'teacher':
-        return redirect('index')  # пока учеников редиректим на стратовую
-
     # Получаем профиль учителя и его учеников
-    teacher_profile = request.user.teacher_profile
-    students = teacher_profile.my_students.filter(deleted_at__isnull=True).select_related('user', 'school_class')
+    teacher_profile = request.teacher_profile
     groups = StudentGroup.objects.filter(teacher=teacher_profile)
+    students = (
+        teacher_profile.my_students
+        .filter(deleted_at__isnull=True)
+        .select_related('user', 'school_class')
+        .prefetch_related(
+            Prefetch('student_groups', queryset=groups, to_attr='teacher_groups')
+        )
+    )
     return render(request, 'dashboard_teacher_index.html', {
         'groups': groups,
         'students': students,
@@ -331,40 +340,46 @@ def teacher_dashboard_view(request):
 
 
 @login_required
+@teacher_required
 @require_GET
 def student_detail_view(request, student_id):
-    if request.user.role.slug != 'teacher':
-        return redirect('index')
+    teacher_profile = request.teacher_profile
 
     student = get_object_or_404(
         StudentProfile.objects.select_related('user'),
         id=student_id,
-        teachers=request.user.teacher_profile
+        teachers=teacher_profile
     )
 
-    homeworks = student.homeworks.filter(deleted_at__isnull=True).order_by('-created_at')
+    homeworks = (
+        student.homeworks
+        .filter(teacher=teacher_profile, deleted_at__isnull=True)
+        .select_related('subject', 'group')
+        .order_by('-created_at')
+    )
+
+    teacher_subjects = student.subjects.filter(
+        pk__in=teacher_profile.subjects.values_list('pk', flat=True)
+    )
 
     return render(request, 'dashboard_teacher_detail_student.html', {
         'student': student,
         'homeworks': homeworks,
+        'teacher_subjects': teacher_subjects,
     })
 
 
 @login_required
+@teacher_required
 @require_http_methods(['POST', 'GET'])
 def add_homework_view(request, student_id):
-    # Логируем попытку доступа к странице
+    teacher_profile = request.teacher_profile
     logger.info(f"User ID {request.user.id} (Teacher) accessed HW creation page for Student ID {student_id}")
-
-    if not hasattr(request.user, 'role') or request.user.role.slug != 'teacher':
-        logger.warning(f"Access denied: User {request.user.id} tried to create HW without teacher role.")
-        messages.error(request, "Доступ только для учителей.")
-        return redirect('index')
 
     student = get_object_or_404(
         StudentProfile,
         id=student_id,
-        teachers=request.user.teacher_profile
+        teachers=teacher_profile
     )
 
     if request.method == 'POST':
@@ -379,7 +394,7 @@ def add_homework_view(request, student_id):
                 with transaction.atomic():
                     homework = form.save(commit=False)
                     homework.student = student
-                    homework.teacher = request.user.teacher_profile
+                    homework.teacher = teacher_profile
                     homework.save()
 
                     # Сохранение файлов
@@ -442,12 +457,11 @@ def homework_view_detail(request, hw_id):
 
 
 @login_required
+@teacher_required
 def edit_homework_view(request, hw_id):
     """Редактирование задания"""
-    if not hasattr(request.user, 'teacher_profile'):
-        return redirect('student_dashboard')  # Отправляем ученика домой
-
-    homework = get_object_or_404(Homework, id=hw_id, teacher=request.user.teacher_profile)
+    teacher_profile = request.teacher_profile
+    homework = get_object_or_404(Homework, id=hw_id, teacher=teacher_profile)
     student = homework.student
 
     if request.method == 'POST':
@@ -457,7 +471,7 @@ def edit_homework_view(request, hw_id):
             with transaction.atomic():
                 homework = form.save(commit=False)
                 homework.student = student
-                homework.teacher = request.user.teacher_profile
+                homework.teacher = teacher_profile
                 homework.save()
                 if homework.uses_files:
                     for instance in formset.save(commit=False):
@@ -511,6 +525,13 @@ def _clean_response_image(uploaded):
 @require_http_methods(['POST', 'GET'])
 def upload_hw_response(request, hw_id):
     homework = get_object_or_404(Homework, id=hw_id, student__user=request.user)
+
+    if not homework.uses_files:
+        messages.error(request, "Это задание не предусматривает загрузку файлов.")
+        return redirect('homework_view_detail', hw_id=hw_id)
+    if homework.is_completed or homework.status == 'review':
+        messages.error(request, "Задание уже сдано или проверено.")
+        return redirect('homework_view_detail', hw_id=hw_id)
 
     if request.method == 'POST':
         files = request.FILES.getlist('files')
@@ -615,6 +636,14 @@ def mark_theory_read(request, hw_id):
 @require_http_methods(['POST', 'GET'])
 def submit_homework(request, hw_id):
     homework = get_object_or_404(Homework, id=hw_id, student__user=request.user)
+
+    if not homework.uses_files:
+        messages.error(request, "Это задание не предусматривает загрузку файлов.")
+        return redirect('homework_view_detail', hw_id=hw_id)
+    if homework.is_completed or homework.status == 'review':
+        messages.error(request, "Задание уже сдано или проверено.")
+        return redirect('homework_view_detail', hw_id=hw_id)
+
     if request.method == 'POST' and homework.uses_files and not homework.is_completed:
         comment_text = request.POST.get('student_comment')
         if comment_text:
@@ -631,17 +660,15 @@ def submit_homework(request, hw_id):
 
 
 @login_required
+@teacher_required
 @require_http_methods(['POST', 'GET'])
 def delete_homework_view(request, hw_id):
-    if not hasattr(request.user, 'role') or request.user.role.slug != 'teacher':
-        return redirect('index')
-
-    homework = get_object_or_404(Homework, id=hw_id, teacher=request.user.teacher_profile)
+    teacher_profile = request.teacher_profile
+    homework = get_object_or_404(Homework, id=hw_id, teacher=teacher_profile)
     student_id = homework.student.id
 
     if request.method == 'POST':
         homework.delete()
-        homework.save()
 
         logger.info(f"Soft delete: Homework ID {hw_id} deactivated by teacher {request.user.id}")
         messages.success(request, f"Задание '{homework.title}' удалено.")
@@ -651,13 +678,16 @@ def delete_homework_view(request, hw_id):
 
 
 @login_required
+@teacher_required
 @require_http_methods(['POST', 'GET'])
 @transaction.atomic
 def edit_student_view(request, student_id):
+    teacher_profile = request.teacher_profile
+
     student_profile = get_object_or_404(
         StudentProfile.objects.select_related('user'),
         id=student_id,
-        teachers=request.user.teacher_profile
+        teachers=teacher_profile
     )
     user = student_profile.user
     role_slug = 'student'
@@ -689,15 +719,16 @@ def edit_student_view(request, student_id):
 
 
 @login_required
+@teacher_required
 @require_POST
 def delete_student_view(request, student_id):
+    teacher_profile = request.teacher_profile
+
     student = get_object_or_404(
         StudentProfile,
         id=student_id,
-        teachers=request.user.teacher_profile
+        teachers=teacher_profile
     )
-
-    teacher_profile = request.user.teacher_profile
 
     # Вместо удаления объекта, удаляем только связь с текущим учителем
     student.teachers.remove(teacher_profile)
@@ -712,10 +743,9 @@ def delete_student_view(request, student_id):
 @login_required
 @require_GET
 def student_dashboard_view(request):
-    if request.user.role.slug != 'student':
+    student_profile = get_student_profile(request.user)
+    if student_profile is None:
         return redirect('index')
-
-    student_profile = request.user.student_profile
 
     homeworks = Homework.objects.filter(
         student=student_profile,
@@ -781,7 +811,9 @@ def global_search_view(request):
 def search_students_and_groups_api(request):
     """Эндпоинт для автокомплита в календаре / при назначении ДЗ"""
     query = request.GET.get('q', '').strip()
-    teacher = request.user.teacher_profile
+    teacher = get_teacher_profile(request.user)
+    if teacher is None:
+        return JsonResponse({'error': 'Доступ запрещён'}, status=403)
 
     students = StudentProfile.objects.filter(teachers=teacher)
     groups = StudentGroup.objects.filter(teacher=teacher, status='active')
@@ -796,7 +828,7 @@ def search_students_and_groups_api(request):
 
     data = {
         'students': [
-            {'id': s.id, 'name': s.user.get_full_name() or s.user.username, 'class': str(s.school_class)}
+            {'id': s.id, 'name': s.user.get_full_name() or s.user.username, 'class': str(s.school_class) if s.school_class else ''}
             for s in students[:10]
         ],
         'groups': [
@@ -808,11 +840,9 @@ def search_students_and_groups_api(request):
 
 
 @login_required
+@teacher_required
 def group_add_hw_view(request, group_id):
-    teacher_profile = getattr(request.user, 'teacher_profile', None)
-    if not teacher_profile:
-        messages.error(request, "Доступ разрешен только преподавателям.")
-        return redirect('teacher_dashboard')
+    teacher_profile = request.teacher_profile
 
     group = get_object_or_404(StudentGroup, pk=group_id, teacher=teacher_profile)
 
@@ -915,11 +945,9 @@ def group_add_hw_view(request, group_id):
 
 
 @login_required
+@teacher_required
 def group_edit_hw_view(request, group_id, homework_id):
-    teacher_profile = getattr(request.user, 'teacher_profile', None)
-    if not teacher_profile:
-        messages.error(request, "Доступ разрешен только преподавателям.")
-        return redirect('teacher_dashboard')
+    teacher_profile = request.teacher_profile
 
     group = get_object_or_404(StudentGroup, pk=group_id, teacher=teacher_profile)
     all_students = group.students.all()
@@ -1074,11 +1102,10 @@ def group_edit_hw_view(request, group_id, homework_id):
     })
 
 @login_required
+@teacher_required
 @require_POST
 def group_delete_hw_view(request, group_id, homework_id):
-    teacher_profile = getattr(request.user, 'teacher_profile', None)
-    if not teacher_profile:
-        raise PermissionDenied("Доступ разрешен только преподавателям.")
+    teacher_profile = request.teacher_profile
 
     group = get_object_or_404(StudentGroup, pk=group_id, teacher=teacher_profile)
     target_hw = get_object_or_404(
@@ -1087,8 +1114,11 @@ def group_delete_hw_view(request, group_id, homework_id):
 
     with transaction.atomic():
         batch = _group_batch(group, teacher_profile, target_hw)
-        for hw in batch:
-            hw.delete()   # soft delete с каскадом по связанным объектам
+        hw_ids = list(batch.values_list('pk', flat=True))
+
+        Homework.objects.filter(pk__in=hw_ids).update(deleted_at=timezone.now())
+        for model in (HomeworkFile, HomeworkResponseFile, HomeworkComment):
+            model.objects.filter(homework_id__in=hw_ids).update(deleted_at=timezone.now())
 
     messages.success(
         request,
