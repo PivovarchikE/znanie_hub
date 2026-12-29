@@ -28,6 +28,12 @@
                 </p>
             </div>
             <div class="d-flex gap-2 flex-shrink-0">
+                <a href="{% url 'payments:student' student.id %}"
+                   class="btn btn-outline-success btn-sm d-inline-flex align-items-center gap-1"
+                   title="Оплаты">
+                    <i class="bi bi-cash-coin"></i>
+                    <span class="d-none d-md-inline">Оплаты</span>
+                </a>
                 <a href="{% url 'edit_student' student.id %}"
                    class="btn btn-outline-primary btn-sm d-inline-flex align-items-center gap-1"
                    title="Редактировать">
