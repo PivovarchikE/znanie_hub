@@ -1,0 +1,188 @@
+{% extends "base.html" %}
+
+{% block title %}Оплаты группы {{ group.name }}{% endblock %}
+
+{% block content %}
+<style>
+    .pg-table th, .pg-table td { vertical-align: middle; }
+    .pg-name { position: sticky; left: 0; background: #fff; z-index: 1; min-width: 170px; }
+    .pg-cell { min-width: 92px; text-align: center; }
+</style>
+
+<div class="container-fluid">
+    <nav aria-label="breadcrumb">
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item"><a href="{% url 'payments:overview' %}">Оплаты</a></li>
+            <li class="breadcrumb-item"><a href="{% url 'group_detail' group.id %}">{{ group.name }}</a></li>
+            <li class="breadcrumb-item active">Оплаты группы</li>
+        </ol>
+    </nav>
+
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <h1 class="h3 fw-bold m-0">Оплаты: {{ group.name }}</h1>
+        <div class="btn-group bg-white shadow-sm">
+            <a href="?month={{ prev_month }}" class="btn btn-sm btn-light">&larr;</a>
+            <span class="btn btn-sm btn-light fw-bold disabled text-dark">{{ month_title }}</span>
+            <a href="?month={{ next_month }}" class="btn btn-sm btn-light">&rarr;</a>
+        </div>
+    </div>
+
+    <div class="d-flex flex-wrap gap-4 mb-3">
+        <div>За месяц оплачено: <strong>{{ month_paid|floatformat:2 }}</strong> из {{ month_amount|floatformat:2 }} BYN</div>
+        <div>Долг по группе за всё время: <strong class="{% if total_debt > 0 %}text-danger{% endif %}">{{ total_debt|floatformat:2 }} BYN</strong></div>
+    </div>
+
+    <div class="small mb-2 d-flex flex-wrap gap-2">
+        <span class="badge bg-success">оплачено</span>
+        <span class="badge bg-info text-dark">частично</span>
+        <span class="badge bg-danger">долг</span>
+        <span class="badge bg-warning text-dark">прошло, не отмечено</span>
+        <span class="badge bg-light text-dark border">предстоит</span>
+        <span class="badge bg-secondary">без оплаты</span>
+    </div>
+    <div class="small text-muted mb-2">
+        Значки под суммой в ячейке:
+        <span class="text-nowrap"><i class="bi bi-check-square text-success"></i> отметить оплаченным</span> ·
+        <span class="text-nowrap"><i class="bi bi-slash-circle text-warning"></i> не платит за это занятие</span> ·
+        <span class="text-nowrap"><i class="bi bi-arrow-counterclockwise text-secondary"></i> снять отметку об оплате</span>
+    </div>
+
+    <div class="card border-0 shadow-sm mb-4">
+        <div class="table-responsive">
+            <table class="table table-bordered table-sm mb-0 pg-table">
+                <thead class="table-light">
+                <tr>
+                    <th class="pg-name">Ученик</th>
+                    {% for col in columns %}
+                        <th class="pg-cell">
+                            {{ col.lesson.date|date:"d.m" }}
+                            <div class="small fw-normal text-muted">{{ col.lesson.start_time|time:"H:i" }}</div>
+                            {% if col.lesson.status == 'COMPLETED' %}
+                                <i class="bi bi-check-circle text-success" title="Проведено"></i>
+                            {% endif %}
+                        </th>
+                    {% empty %}
+                        <th class="text-muted fw-normal">В этом месяце занятий нет</th>
+                    {% endfor %}
+                    <th class="text-end text-nowrap">За месяц</th>
+                    <th class="text-end text-nowrap">Долг по группе</th>
+                    <th class="text-end text-nowrap" title="Общий по всем занятиям ученика">Аванс</th>
+                    <th></th>
+                </tr>
+                </thead>
+                <tbody>
+                {% for row in rows %}
+                    <tr>
+                        <td class="pg-name">
+                            <a href="{% url 'payments:student' row.account.student.id %}" class="fw-bold text-decoration-none">
+                                {{ row.account.name }}
+                            </a>
+                            {% if not row.is_member %}<div class="small text-muted">не в группе</div>{% endif %}
+                        </td>
+                        {% for c in row.cells %}
+                            <td class="pg-cell">
+                                {% if not c %}
+                                    <span class="text-muted" title="Не участвовал">·</span>
+                                {% elif not c.is_billable %}
+                                    <span class="badge bg-secondary">без опл.</span>
+                                    {% if c.is_excluded %}
+                                        <form method="post" action="{% url 'payments:charge_action' c.id %}">
+                                            {% csrf_token %}
+                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                            <button type="submit" name="action" value="include" class="btn btn-link btn-sm p-0">вернуть</button>
+                                        </form>
+                                    {% endif %}
+                                {% else %}
+                                    {% if c.due == 0 %}
+                                        <span class="badge bg-success">✓ {{ c.amount|floatformat:2 }}</span>
+                                    {% elif c.paid_amount > 0 %}
+                                        <span class="badge bg-info text-dark">{{ c.paid_amount|floatformat:2 }} / {{ c.amount|floatformat:2 }}</span>
+                                    {% elif c.lesson.status == 'COMPLETED' %}
+                                        <span class="badge bg-danger">{{ c.due|floatformat:2 }}</span>
+                                    {% elif c.lesson.date < row.account.today %}
+                                        <span class="badge bg-warning text-dark">{{ c.due|floatformat:2 }}</span>
+                                    {% else %}
+                                        <span class="badge bg-light text-dark border">{{ c.due|floatformat:2 }}</span>
+                                    {% endif %}
+                                    <form method="post" action="{% url 'payments:charge_action' c.id %}" class="d-flex justify-content-center gap-2">
+                                        {% csrf_token %}
+                                        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                        {% if c.due > 0 %}
+                                            <button type="submit" name="action" value="mark_paid" class="btn btn-link btn-sm p-0 text-success"
+                                                    title="Отметить оплаченным"><i class="bi bi-check-square"></i></button>
+                                            <button type="submit" name="action" value="exclude" class="btn btn-link btn-sm p-0 text-warning"
+                                                    title="Не платит за это занятие"
+                                                    onclick="return confirm('Освободить ученика от оплаты этого занятия?');"><i class="bi bi-slash-circle"></i></button>
+                                        {% endif %}
+                                        {% if c.paid_amount > 0 %}
+                                            <button type="submit" name="action" value="unmark" class="btn btn-link btn-sm p-0 text-secondary"
+                                                    title="Снять отметку"><i class="bi bi-arrow-counterclockwise"></i></button>
+                                        {% endif %}
+                                    </form>
+                                {% endif %}
+                            </td>
+                        {% empty %}
+                            <td></td>
+                        {% endfor %}
+                        <td class="text-end text-nowrap">{{ row.month_paid|floatformat:2 }} / {{ row.month_amount|floatformat:2 }}</td>
+                        <td class="text-end text-nowrap fw-bold {% if row.group_debt > 0 %}text-danger{% endif %}">
+                            {{ row.group_debt|floatformat:2 }}
+                            {% if row.group_debts %}<div class="small fw-normal">занятий: {{ row.group_debts|length }}</div>{% endif %}
+                        </td>
+                        <td class="text-end text-nowrap text-success">{{ row.account.advance_total|floatformat:2 }}</td>
+                        <td class="text-end">
+                            <a href="{% url 'payments:student' row.account.student.id %}" class="btn btn-sm btn-success text-nowrap">
+                                <i class="bi bi-plus-lg"></i> Оплата
+                            </a>
+                        </td>
+                    </tr>
+                {% empty %}
+                    <tr><td colspan="20" class="text-center text-muted py-4">В группе нет учеников</td></tr>
+                {% endfor %}
+                </tbody>
+                {% if rows and columns %}
+                    <tfoot class="table-light">
+                    <tr class="small">
+                        <th class="pg-name">Оплатили</th>
+                        {% for col in columns %}
+                            <th class="pg-cell">
+                                {{ col.paid_count }} из {{ col.total_count }}
+                                <div class="fw-normal text-muted">{{ col.paid_sum|floatformat:2 }} / {{ col.amount_sum|floatformat:2 }}</div>
+                            </th>
+                        {% endfor %}
+                        <th colspan="4"></th>
+                    </tr>
+                    </tfoot>
+                {% endif %}
+            </table>
+        </div>
+    </div>
+
+    <h2 class="h5 fw-bold">Кто должен за занятия группы</h2>
+    <div class="row g-3">
+        {% for row in rows %}
+            {% if row.group_debts %}
+                <div class="col-12 col-md-6 col-xl-4">
+                    <div class="card border-0 shadow-sm h-100">
+                        <div class="card-header bg-light d-flex justify-content-between gap-2">
+                            <span class="fw-bold">{{ row.account.name }}</span>
+                            <span class="fw-bold text-danger text-nowrap">{{ row.group_debt|floatformat:2 }} BYN</span>
+                        </div>
+                        <ul class="list-group list-group-flush small">
+                            {% for c in row.group_debts %}
+                                <li class="list-group-item d-flex justify-content-between">
+                                    <span>{{ c.lesson.date|date:"d.m.Y" }}, {{ c.lesson.start_time|time:"H:i" }}–{{ c.lesson.end_time|time:"H:i" }}</span>
+                                    <span>{{ c.due|floatformat:2 }}{% if c.paid_amount > 0 %} из {{ c.amount|floatformat:2 }}{% endif %}</span>
+                                </li>
+                            {% endfor %}
+                        </ul>
+                    </div>
+                </div>
+            {% endif %}
+        {% endfor %}
+    </div>
+    {% if total_debt == 0 %}
+        <p class="text-muted">Долгов по группе нет.</p>
+    {% endif %}
+</div>
+{% endblock %}

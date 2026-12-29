@@ -81,6 +81,7 @@ class Lesson(BaseModel):
 
     class PaymentStatus(models.TextChoices):
         UNPAID = 'UNPAID', 'Не оплачено'
+        PARTIAL = 'PARTIAL', 'Оплачено частично'
         PAID = 'PAID', 'Оплачено'
 
     teacher = models.ForeignKey(

@@ -123,6 +123,12 @@
                                    title="Расписание">
                                     <i class="bi bi-calendar-week"></i>
                                 </a>
+                                <a href="{% url 'payments:overview' %}"
+                                   class="btn btn-warning btn-sm rounded-circle shadow-sm d-flex align-items-center justify-content-center"
+                                   style="width: 35px; height: 35px;"
+                                   title="Оплаты">
+                                    <i class="bi bi-cash-coin"></i>
+                                </a>
                             {% endif %}
                         </div>
                     </div>
@@ -201,6 +207,9 @@
                         {% if user.role.slug == 'teacher' %}
                             <a href="{% url 'schedule:list' %}" class="btn btn-primary w-100 mb-2 text-start">
                                <i class="bi bi-calendar-week me-2"></i> Расписание
+                            </a>
+                            <a href="{% url 'payments:overview' %}" class="btn btn-warning w-100 mb-2 text-start">
+                               <i class="bi bi-cash-coin me-2"></i> Оплаты
                             </a>
                         {% endif %}
 

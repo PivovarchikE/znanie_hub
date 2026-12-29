@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta, date, time
 from decimal import Decimal
 from django.db import transaction
-from django.db.models import Q, Sum, Count
+from django.db.models import Q, Sum, Count, F, DecimalField
+from payments.models import LessonCharge
+from payments.services import accounts_for_lessons, recalculate_accounts, refresh_lessons
 from .models import Lesson, RecurringRule
 
 
@@ -68,9 +70,12 @@ def create_recurring_lessons(teacher, student, subject, days_of_week, start_time
         current_date += timedelta(days=1)
 
     created_lessons = Lesson.objects.bulk_create(lessons_to_create)
+    # Начисления участникам и распределение имеющегося аванса
+    refresh_lessons(created_lessons)
     return rule, created_lessons
 
 
+@transaction.atomic
 def delete_recurring_lessons(lesson, mode='this_only'):
     """
     Режимы удаления повторяющихся уроков:
@@ -78,22 +83,29 @@ def delete_recurring_lessons(lesson, mode='this_only'):
     - 'future': Удалить этот и все будущие в серии
     - 'all': Удалить все уроки этой серии
     """
-    if not lesson.recurring_rule:
-        lesson.delete()
-        return
-
     rule = lesson.recurring_rule
 
-    if mode == 'this_only':
-        lesson.delete()
+    if not rule or mode == 'this_only':
+        doomed = Lesson.objects.filter(pk=lesson.pk)
     elif mode == 'future':
-        Lesson.objects.filter(
-            recurring_rule=rule,
-            date__gte=lesson.date
-        ).delete()
+        doomed = Lesson.objects.filter(recurring_rule=rule, date__gte=lesson.date)
     elif mode == 'all':
-        Lesson.objects.filter(recurring_rule=rule).delete()
-        rule.delete()
+        doomed = Lesson.objects.filter(recurring_rule=rule)
+    else:
+        return
+
+    # Запоминаем, чьи счета затронуты, пока уроки ещё существуют
+    accounts = accounts_for_lessons(doomed)
+
+    if not rule or mode == 'this_only':
+        lesson.delete()
+    else:
+        doomed.delete()
+        if mode == 'all':
+            rule.delete()
+
+    # Деньги, привязанные к удалённым урокам, возвращаются в аванс
+    recalculate_accounts(accounts)
 
 
 def calculate_schedule_analytics(teacher, start_date, end_date, student_id=None, group_id=None):
@@ -116,16 +128,22 @@ def calculate_schedule_analytics(teacher, start_date, end_date, student_id=None,
         payment_status=Lesson.PaymentStatus.PAID
     ).count()
 
-    # Фактический доход (оплаченные уроки)
-    total_revenue_agg = queryset.exclude(status=Lesson.Status.CANCELED).filter(
-        payment_status=Lesson.PaymentStatus.PAID
-    ).aggregate(total=Sum('price'))['total'] or 0
+    # Деньги считаются по начислениям: учитываются все участники групп и частичные оплаты
+    charges = LessonCharge.objects.filter(
+        lesson__in=queryset.exclude(status=Lesson.Status.CANCELED),
+        is_excluded=False,
+    )
 
-    # Ожидается к поступлению (проведенные, но неоплаченные)
-    expected_revenue_agg = queryset.filter(
-        status=Lesson.Status.COMPLETED,
-        payment_status=Lesson.PaymentStatus.UNPAID
-    ).aggregate(total=Sum('price'))['total'] or 0
+    # Фактический доход: сколько уже оплачено за уроки периода
+    total_revenue_agg = charges.aggregate(total=Sum('paid_amount'))['total'] or 0
+
+    # Ожидается к поступлению: остаток долга за проведенные уроки
+    expected_revenue_agg = charges.filter(
+        lesson__status=Lesson.Status.COMPLETED,
+        amount__gt=F('paid_amount'),
+    ).aggregate(
+        total=Sum(F('amount') - F('paid_amount'), output_field=DecimalField())
+    )['total'] or 0
 
     total_minutes = sum(l.duration_minutes for l in queryset if l.duration_minutes)
     total_hours = round(total_minutes / 60, 1)

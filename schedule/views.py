@@ -5,12 +5,14 @@ from decimal import Decimal
 
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, Prefetch
 from django.shortcuts import render, get_object_or_404
 from django.http import JsonResponse
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.http import require_http_methods
 
+from payments.models import LessonCharge
+from payments.services import mark_lesson_paid, refresh_lesson, unmark_lesson
 from .models import Lesson, RecurringRule
 from .services import (
     check_lesson_overlap,
@@ -115,6 +117,7 @@ def get_week_schedule_api(request):
             teacher=teacher,
             date__range=[start_date, end_date]
         ).select_related('student__user', 'group', 'subject')
+        .prefetch_related(Prefetch('charges', queryset=LessonCharge.objects.select_related('lesson')))
     )
 
     # Фильтрация уроков на сетке
@@ -140,7 +143,13 @@ def get_week_schedule_api(request):
                 for other in all_period_lessons
             )
 
+        billable = [c for c in l.charges.all() if c.is_billable]
+
         lessons_data.append({
+            'participants_total': len(billable),
+            'participants_paid': sum(1 for c in billable if c.due == 0),
+            'total_amount': float(sum((c.amount for c in billable), Decimal('0'))),
+            'paid_amount': float(sum((c.paid_amount for c in billable), Decimal('0'))),
             'id': str(l.id),
             'target_type': 'group' if l.group_id else 'student',
             'student_id': str(l.student_id) if l.student_id else None,
@@ -199,10 +208,12 @@ def save_lesson_api(request):
         return JsonResponse({'success': False, 'message': 'Некорректные данные запроса'}, status=400)
 
     status = data.get('status', Lesson.Status.SCHEDULED)
-    payment_status = data.get('payment_status', Lesson.PaymentStatus.UNPAID)
+    # Передаётся только если учитель сам выбрал статус оплаты
+    payment_status = data.get('payment_status')
     topic = data.get('topic', '')
 
-    if status not in Lesson.Status.values or payment_status not in Lesson.PaymentStatus.values:
+    if status not in Lesson.Status.values or (
+            payment_status is not None and payment_status not in Lesson.PaymentStatus.values):
         return JsonResponse({'success': False, 'message': 'Некорректный статус'}, status=400)
 
     is_recurring = data.get('is_recurring', False)
@@ -266,6 +277,8 @@ def save_lesson_api(request):
     else:
         lesson = Lesson(teacher=teacher)
 
+    previous_payment_status = lesson.payment_status
+
     lesson.student = student
     lesson.group = group
     lesson.subject = subject
@@ -274,11 +287,20 @@ def save_lesson_api(request):
     lesson.end_time = end_time
     lesson.price = price
     lesson.status = status
-    lesson.payment_status = payment_status
     lesson.topic = topic
     lesson.save()
 
-    return JsonResponse({'success': True, 'message': "Занятие сохранено"})
+    # payment_status вычисляется из начислений и платежей, напрямую его не задаём
+    refresh_lesson(lesson)
+
+    notes = []
+    if payment_status and payment_status != previous_payment_status:
+        if payment_status == Lesson.PaymentStatus.PAID:
+            mark_lesson_paid(lesson)
+        elif payment_status == Lesson.PaymentStatus.UNPAID:
+            notes = unmark_lesson(lesson)
+
+    return JsonResponse({'success': True, 'message': "Занятие сохранено", 'notes': notes})
 
 
 @login_required
