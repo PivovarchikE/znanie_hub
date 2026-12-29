@@ -1,0 +1,320 @@
+{% extends "base.html" %}
+
+{% block title %}Оплаты: {{ account.name }}{% endblock %}
+
+{% block content %}
+<style>
+    @media (min-width: 768px) { .pay-table { min-width: 720px; } }
+
+    /* Ссылки «дата/время» → календарь: пунктирное подчёркивание подсказывает, что это ссылка */
+    .pay-lesson-link { border-bottom: 1px dashed currentColor; }
+    .pay-lesson-link:hover { border-bottom-style: solid; }
+
+    /* Телефоны: строки таблиц превращаются в карточки, у кнопок появляются подписи */
+    @media (max-width: 767.98px) {
+        .pay-table thead { display: none; }
+        .pay-table, .pay-table tbody, .pay-table tr { display: block; width: 100%; }
+        .pay-table tr { padding: .5rem .75rem; border-bottom: 1px solid var(--bs-border-color); }
+        .pay-table td {
+            display: flex; justify-content: space-between; align-items: baseline; gap: .75rem;
+            width: 100%; padding: .2rem 0; border: 0;
+            text-align: right !important; white-space: normal !important;
+        }
+        .pay-table td[data-label]::before {
+            content: attr(data-label); flex-shrink: 0; text-align: left;
+            font-size: .8rem; color: var(--bs-secondary-color);
+        }
+        .pay-table td[colspan] { justify-content: center; text-align: center !important; }
+        .pay-table td.pay-actions {
+            flex-wrap: wrap; justify-content: flex-start; align-items: stretch;
+            gap: .5rem; padding-top: .6rem;
+        }
+        .pay-table td.pay-actions form { display: contents !important; }
+        .pay-table td.pay-actions .btn { flex: 1 1 auto; }
+    }
+</style>
+
+<div class="container-xl">
+    <nav aria-label="breadcrumb">
+        <ol class="breadcrumb">
+            <li class="breadcrumb-item"><a href="{% url 'payments:overview' %}">Оплаты</a></li>
+            <li class="breadcrumb-item active">{{ account.name }}</li>
+        </ol>
+    </nav>
+
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <h1 class="h3 fw-bold m-0">{{ account.name }}</h1>
+        <div class="d-flex flex-wrap gap-2">
+            {% for g in student.teacher_groups %}
+                <a href="{% url 'payments:group' g.id %}" class="btn btn-sm btn-outline-success">
+                    <i class="bi bi-people-fill me-1"></i>{{ g.name }}
+                </a>
+            {% endfor %}
+        </div>
+    </div>
+
+    <div class="row g-3 mb-4">
+        <div class="col-6 col-lg-3">
+            <div class="card border-0 shadow-sm rounded-4 p-3 h-100">
+                <div class="text-muted small fw-semibold">Долг</div>
+                <div class="h3 mb-0 mt-1 {% if account.debt_total > 0 %}text-danger{% endif %}">{{ account.debt_total|floatformat:2 }} BYN</div>
+                <div class="small text-muted">неоплаченных занятий: {{ account.debts|length }}</div>
+            </div>
+        </div>
+        <div class="col-6 col-lg-3">
+            <div class="card border-0 shadow-sm rounded-4 p-3 h-100">
+                <div class="text-muted small fw-semibold">Предоплата за будущие</div>
+                <div class="h3 text-primary mb-0 mt-1">{{ account.prepaid_total|floatformat:2 }} BYN</div>
+                <div class="small text-muted">оплачено полностью: {{ account.prepaid_full_count }}</div>
+            </div>
+        </div>
+        <div class="col-6 col-lg-3">
+            <div class="card border-0 shadow-sm rounded-4 p-3 h-100">
+                <div class="text-muted small fw-semibold">Свободный аванс</div>
+                <div class="h3 text-success mb-0 mt-1">{{ account.free_credit|floatformat:2 }} BYN</div>
+                <div class="small text-muted">зачтётся в новые занятия</div>
+            </div>
+        </div>
+        <div class="col-6 col-lg-3">
+            <div class="card border-0 shadow-sm rounded-4 p-3 h-100">
+                <div class="text-muted small fw-semibold">Всего получено</div>
+                <div class="h3 mb-0 mt-1">{{ account.received_total|floatformat:2 }} BYN</div>
+                <div class="small text-muted">за всё время</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Новая оплата -->
+    <div class="card border-0 shadow-sm rounded-4 mb-4">
+        <div class="card-body">
+            <h2 class="h5 fw-bold">Внести оплату</h2>
+            <p class="small text-muted">
+                Сумма может быть любой. Сначала закрываются выбранные занятия, затем долги от самых старых,
+                затем назначенные занятия (предоплата). Остаток сохраняется как аванс.
+            </p>
+
+            <form method="post" x-data="paymentForm()" x-init="recalc()">
+                {% csrf_token %}
+                {% if form.errors %}
+                    <div class="alert alert-danger small">
+                        {% for field in form %}
+                            {% for error in field.errors %}<div>{{ field.label }}: {{ error }}</div>{% endfor %}
+                        {% endfor %}
+                    </div>
+                {% endif %}
+
+                <div class="row g-3">
+                    <div class="col-6 col-md-2">
+                        <label class="form-label small fw-semibold" for="id_amount">{{ form.amount.label }}</label>
+                        <input type="text" name="amount" id="id_amount" x-ref="amount" class="form-control"
+                               inputmode="decimal" placeholder="0,00" required
+                               value="{{ form.amount.value|default_if_none:'' }}">
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label small fw-semibold" for="{{ form.paid_on.id_for_label }}">{{ form.paid_on.label }}</label>
+                        {{ form.paid_on }}
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label small fw-semibold" for="{{ form.method.id_for_label }}">{{ form.method.label }}</label>
+                        {{ form.method }}
+                    </div>
+                    <div class="col-6 col-md-4">
+                        <label class="form-label small fw-semibold" for="{{ form.comment.id_for_label }}">{{ form.comment.label }}</label>
+                        {{ form.comment }}
+                    </div>
+                </div>
+
+                {% if payable_rows %}
+                    <div class="mt-3">
+                        <div class="small fw-semibold mb-1">За какие занятия (необязательно)</div>
+                        <div class="border rounded-3 p-2" style="max-height: 220px; overflow-y: auto;">
+                            {% for row in payable_rows %}
+                                {% with c=row.charge %}
+                                    <label class="form-check d-block small mb-1">
+                                        <input type="checkbox" class="form-check-input" name="charges" value="{{ c.id }}"
+                                               data-due="{{ c.due|stringformat:'.2f' }}" @change="recalc()"
+                                               {% if row.selected %}checked{% endif %}>
+                                        <span class="form-check-label">
+                                            {{ c.lesson.date|date:"d.m.Y" }} {{ c.lesson.start_time|time:"H:i" }},
+                                            {{ c.lesson.subject.name|default:"Без предмета" }}{% if c.lesson.group %} · {{ c.lesson.group.name }}{% endif %}
+                                            — <strong>{{ c.due|floatformat:2 }} BYN</strong>
+                                            {% if c.lesson.status == 'SCHEDULED' %}<span class="text-muted">(не проведено)</span>{% endif %}
+                                        </span>
+                                    </label>
+                                {% endwith %}
+                            {% endfor %}
+                        </div>
+                    </div>
+                {% endif %}
+
+                <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
+                    <button type="submit" class="btn btn-success px-4">Сохранить оплату</button>
+                    <button type="button" class="btn btn-outline-primary btn-sm" x-show="count > 0" x-cloak
+                            @click="$refs.amount.value = sum.toFixed(2)"
+                            x-text="`Сумма за выбранные (${count}): ${sum.toFixed(2)}`"></button>
+                    {% if account.debt_total > 0 %}
+                        <button type="button" class="btn btn-outline-danger btn-sm"
+                                @click="$refs.amount.value = '{{ account.debt_total|stringformat:'.2f' }}'">
+                            Весь долг: {{ account.debt_total|floatformat:2 }}
+                        </button>
+                    {% endif %}
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- К оплате -->
+    <div class="card border-0 shadow-sm rounded-4 mb-4">
+        <div class="card-header bg-light fw-bold">Проведённые и не оплаченные</div>
+        {% include "payments/_charge_table.html" with charges=account.debts empty="Долгов нет" page_size=15 %}
+    </div>
+
+    {% if account.unmarked %}
+        <div class="card border-warning shadow-sm rounded-4 mb-4">
+            <div class="card-header bg-warning-subtle">
+                <span class="fw-bold">Прошли по календарю, но не отмечены</span>
+                <div class="small">Отметьте их в расписании как «Проведено» или «Отменено».</div>
+            </div>
+            {% include "payments/_charge_table.html" with charges=account.unmarked %}
+        </div>
+    {% endif %}
+
+    <div class="card border-0 shadow-sm rounded-4 mb-4">
+        <div class="card-header bg-light fw-bold">Предстоящие занятия и предоплата</div>
+        {% include "payments/_charge_table.html" with charges=upcoming empty="Нет назначенных занятий" page_size=10 %}
+        {% if upcoming_hidden %}
+            <div class="small text-muted px-3 py-2">Ещё {{ upcoming_hidden }} более поздних неоплаченных занятий не показано.</div>
+        {% endif %}
+    </div>
+
+    <!-- История платежей -->
+    <div class="card border-0 shadow-sm rounded-4 mb-4" id="payment-history">
+        <div class="card-header bg-light fw-bold">История оплат</div>
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0 pay-table">
+                <thead class="table-light">
+                <tr>
+                    <th>Дата оплаты</th>
+                    <th class="text-end">Сумма</th>
+                    <th>Способ / комментарий</th>
+                    <th>За что зачтено</th>
+                    <th class="text-end"></th>
+                </tr>
+                </thead>
+                <tbody>
+                {% for row in payment_rows %}
+                    <tr>
+                        <td class="text-nowrap" data-label="Дата оплаты">{{ row.payment.paid_on|date:"d.m.Y" }}</td>
+                        <td class="text-end text-nowrap fw-bold" data-label="Сумма">{{ row.payment.amount|floatformat:2 }}</td>
+                        <td data-label="Способ">
+                            <span>
+                            {{ row.payment.get_method_display }}
+                            <div class="small text-muted">
+                                {% if row.payment.source != 'MANUAL' %}{{ row.payment.get_source_display }}{% endif %}
+                                {{ row.payment.comment }}
+                            </div>
+                            </span>
+                        </td>
+                        <td class="small" data-label="За что зачтено">
+                            <span>
+                            {% for a in row.allocations %}
+                                <div>
+                                    {{ a.charge.lesson.date|date:"d.m.Y" }} {{ a.charge.lesson.start_time|time:"H:i" }}
+                                    — {{ a.amount|floatformat:2 }}{% if a.amount < a.charge.amount %} из {{ a.charge.amount|floatformat:2 }}{% endif %}
+                                    {% if a.charge.lesson.group %}<span class="text-muted">· {{ a.charge.lesson.group.name }}</span>{% endif %}
+                                </div>
+                            {% endfor %}
+                            {% if row.rest > 0 %}
+                                <div class="text-success">Свободный аванс: {{ row.rest|floatformat:2 }}</div>
+                            {% endif %}
+                            </span>
+                        </td>
+                        <td class="text-end pay-actions">
+                            <form method="post" action="{% url 'payments:cancel' row.payment.id %}"
+                                  onsubmit="return confirm('Отменить этот платёж? Занятия, которые он закрывал, станут неоплаченными (или будут покрыты авансом).');">
+                                {% csrf_token %}
+                                <button type="submit" class="btn btn-sm btn-outline-danger"
+                                        aria-label="Отменить платёж" title="Отменить платёж">
+                                    <i class="bi bi-trash"></i><span class="d-md-none ms-1">Отменить платёж</span>
+                                </button>
+                            </form>
+                        </td>
+                    </tr>
+                {% empty %}
+                    <tr><td colspan="5" class="text-center text-muted py-3">Оплат пока нет</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if pay_page.has_other_pages %}
+        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 border-top px-3 py-2 small">
+            <span class="text-muted">Страница {{ pay_page.number }} из {{ pay_page.paginator.num_pages }} · всего {{ pay_page.paginator.count }}</span>
+            <span class="btn-group btn-group-sm">
+                {% if pay_page.has_previous %}<a class="btn btn-outline-secondary" href="?pay_page={{ pay_page.previous_page_number }}&amp;hist_page={{ hist_page.number }}#payment-history">&larr; Назад</a>{% endif %}
+                {% if pay_page.has_next %}<a class="btn btn-outline-secondary" href="?pay_page={{ pay_page.next_page_number }}&amp;hist_page={{ hist_page.number }}#payment-history">Далее &rarr;</a>{% endif %}
+            </span>
+        </div>
+        {% endif %}
+    </div>
+
+    <!-- Оплаченные проведённые -->
+    <div class="card border-0 shadow-sm rounded-4 mb-4" id="paid-history">
+        <button type="button" class="card-header bg-light fw-bold border-0 text-start"
+                data-bs-toggle="collapse" data-bs-target="#paidHistory"
+                aria-expanded="{% if hist_page.number > 1 %}true{% else %}false{% endif %}">
+            Оплаченные проведённые занятия ({{ history_total }}) <i class="bi bi-chevron-down"></i>
+        </button>
+        <div class="collapse{% if hist_page.number > 1 %} show{% endif %}" id="paidHistory">
+            {% include "payments/_charge_table.html" with charges=history %}
+            {% if hist_page.has_other_pages %}
+        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 border-top px-3 py-2 small">
+            <span class="text-muted">Страница {{ hist_page.number }} из {{ hist_page.paginator.num_pages }} · всего {{ hist_page.paginator.count }}</span>
+            <span class="btn-group btn-group-sm">
+                {% if hist_page.has_previous %}<a class="btn btn-outline-secondary" href="?hist_page={{ hist_page.previous_page_number }}&amp;pay_page={{ pay_page.number }}#paid-history">&larr; Назад</a>{% endif %}
+                {% if hist_page.has_next %}<a class="btn btn-outline-secondary" href="?hist_page={{ hist_page.next_page_number }}&amp;pay_page={{ pay_page.number }}#paid-history">Далее &rarr;</a>{% endif %}
+            </span>
+        </div>
+        {% endif %}
+        </div>
+    </div>
+
+    {% if excluded %}
+        <div class="card border-0 shadow-sm rounded-4 mb-4">
+            <div class="card-header bg-light fw-bold">Освобождён от оплаты</div>
+            <ul class="list-group list-group-flush">
+                {% for c in excluded %}
+                    <li class="list-group-item d-flex flex-wrap justify-content-between align-items-center gap-2 small">
+                        <span>
+                            {{ c.lesson.date|date:"d.m.Y" }} {{ c.lesson.start_time|time:"H:i" }},
+                            {{ c.lesson.subject.name|default:"Без предмета" }}{% if c.lesson.group %} · {{ c.lesson.group.name }}{% endif %}
+                        </span>
+                        <form method="post" action="{% url 'payments:charge_action' c.id %}">
+                            {% csrf_token %}
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                            <button type="submit" name="action" value="include" class="btn btn-sm btn-outline-primary">
+                                Вернуть оплату
+                            </button>
+                        </form>
+                    </li>
+                {% endfor %}
+            </ul>
+        </div>
+    {% endif %}
+</div>
+
+<script>
+function paymentForm() {
+    return {
+        count: 0,
+        sum: 0,
+        recalc() {
+            const checked = Array.from(this.$root.querySelectorAll('input[name="charges"]:checked'));
+            this.count = checked.length;
+            // Складываем в копейках, чтобы не накапливать погрешность дробных чисел
+            this.sum = checked.reduce((total, el) => total + Math.round(Number(el.dataset.due) * 100), 0) / 100;
+        }
+    };
+}
+</script>
+<style>[x-cloak] { display: none !important; }</style>
+{% endblock %}

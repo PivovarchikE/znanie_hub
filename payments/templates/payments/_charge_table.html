@@ -1,0 +1,119 @@
+{# Таблица занятий с разбивкой по дате, времени и сумме. Параметры: charges, empty, page_size (по умолчанию 15). Стили мобильной версии (.pay-table) — в student.html #}
+{% url 'schedule:list' as schedule_url %}
+{% with ps=page_size|default:15 %}
+<div x-data="{ shown: {{ ps }}, step: {{ ps }}, total: {{ charges|length }} }">
+    <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0 pay-table">
+            <thead class="table-light">
+            <tr>
+                <th>Дата</th>
+                <th>Время</th>
+                <th>Занятие</th>
+                <th class="text-end">Сумма</th>
+                <th class="text-end">Оплачено</th>
+                <th class="text-end">Осталось</th>
+                <th class="text-center">Статус</th>
+                <th class="text-end">Действия</th>
+            </tr>
+            </thead>
+            <tbody>
+            {% for c in charges %}
+                <tr x-show="{{ forloop.counter0 }} < shown">
+                    <td class="text-nowrap" data-label="Дата">
+                        <a href="{{ schedule_url }}?date={{ c.lesson.date|date:'Y-m-d' }}&amp;lesson={{ c.lesson.id }}"
+                           class="pay-lesson-link link-primary text-decoration-none"
+                           title="Показать это занятие в календаре">{{ c.lesson.date|date:"d.m.Y" }}</a>
+                    </td>
+                    <td class="text-nowrap" data-label="Время">
+                        <a href="{{ schedule_url }}?date={{ c.lesson.date|date:'Y-m-d' }}&amp;lesson={{ c.lesson.id }}"
+                           class="pay-lesson-link link-primary text-decoration-none"
+                           title="Показать это занятие в календаре">{{ c.lesson.start_time|time:"H:i" }}–{{ c.lesson.end_time|time:"H:i" }}</a>
+                    </td>
+                    <td data-label="Занятие">
+                        <span>
+                            {{ c.lesson.subject.name|default:"Без предмета" }}
+                            {% if c.lesson.group %}
+                                <a href="{% url 'payments:group' c.lesson.group.id %}?month={{ c.lesson.date|date:'Y-m' }}"
+                                   class="badge bg-light text-dark border text-decoration-none">
+                                    <i class="bi bi-people-fill me-1"></i>{{ c.lesson.group.name }}
+                                </a>
+                            {% endif %}
+                        </span>
+                    </td>
+                    <td class="text-end text-nowrap" data-label="Стоимость">
+                        <span>
+                            {{ c.amount|floatformat:2 }}
+                            {% if c.is_custom_amount %}<span title="Индивидуальная стоимость">*</span>{% endif %}
+                        </span>
+                    </td>
+                    <td class="text-end text-nowrap" data-label="Оплачено">{{ c.paid_amount|floatformat:2 }}</td>
+                    <td class="text-end text-nowrap fw-bold" data-label="Осталось">{{ c.due|floatformat:2 }}</td>
+                    <td class="text-center" data-label="Статус">
+                        <span class="badge {% if c.state == 'PAID' %}bg-success{% elif c.state == 'PARTIAL' %}bg-info text-dark{% elif c.state == 'UNPAID' %}bg-warning text-dark{% else %}bg-secondary{% endif %}">
+                            {{ c.state_label }}
+                        </span>
+                    </td>
+                    <td class="text-end text-nowrap pay-actions">
+                        <form method="post" action="{% url 'payments:charge_action' c.id %}" class="d-inline">
+                            {% csrf_token %}
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                            {% if c.due > 0 %}
+                                <button type="submit" name="action" value="mark_paid" class="btn btn-sm btn-success"
+                                        aria-label="Отметить оплаченным"
+                                        title="Отметить оплаченным (платёж на {{ c.due|floatformat:2 }} BYN сегодняшней датой)">
+                                    <i class="bi bi-check-lg"></i><span class="d-md-none ms-1">Отметить оплаченным</span>
+                                </button>
+                            {% endif %}
+                            {% if c.paid_amount > 0 %}
+                                <button type="submit" name="action" value="unmark" class="btn btn-sm btn-outline-secondary"
+                                        aria-label="Снять отметку об оплате"
+                                        title="Снять отметку об оплате">
+                                    <i class="bi bi-arrow-counterclockwise"></i><span class="d-md-none ms-1">Снять оплату</span>
+                                </button>
+                            {% endif %}
+                            <button type="submit" name="action" value="exclude" class="btn btn-sm btn-outline-warning"
+                                    aria-label="Не платит за это занятие"
+                                    title="Не платит за это занятие"
+                                    onclick="return confirm('Освободить ученика от оплаты этого занятия?');">
+                                <i class="bi bi-slash-circle"></i><span class="d-md-none ms-1">Не платит</span>
+                            </button>
+                        </form>
+                        <form method="post" action="{% url 'payments:charge_action' c.id %}" class="d-inline">
+                            {% csrf_token %}
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                            <input type="hidden" name="action" value="set_amount">
+                            <input type="hidden" name="amount" value="">
+                            <button type="button" class="btn btn-sm btn-outline-primary"
+                                    aria-label="Изменить стоимость занятия"
+                                    title="Изменить стоимость занятия"
+                                    data-set-amount="{{ c.amount|floatformat:2 }}"
+                                    onclick="const v = prompt('Стоимость занятия, BYN:', this.dataset.setAmount); if (v !== null && v.trim()) { this.form.elements.amount.value = v; this.form.submit(); }">
+                                <i class="bi bi-pencil"></i><span class="d-md-none ms-1">Изменить стоимость</span>
+                            </button>
+                        </form>
+                    </td>
+                </tr>
+            {% empty %}
+                <tr>
+                    <td colspan="8" class="text-center text-muted py-3">{{ empty|default:"Нет занятий" }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div x-show="total > {{ ps }}" x-cloak>
+        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 border-top px-3 py-2 small">
+            <span class="text-muted">Показано <span x-text="Math.min(shown, total)"></span> из <span x-text="total"></span></span>
+            <span>
+                <button type="button" class="btn btn-sm btn-outline-primary" x-show="shown < total" @click="shown += step">
+                    Показать ещё
+                </button>
+                <button type="button" class="btn btn-sm btn-link" x-show="shown > step" @click="shown = step">
+                    Свернуть
+                </button>
+            </span>
+        </div>
+    </div>
+</div>
+{% endwith %}
+<style>[x-cloak] { display: none !important; }</style>

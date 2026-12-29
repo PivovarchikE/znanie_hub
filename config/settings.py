@@ -85,7 +85,8 @@ INSTALLED_APPS = [
     "users",
     "other_pages",
     "schedule",
-    "boards"
+    "boards",
+    "payments",
 ]
 
 MIDDLEWARE = [

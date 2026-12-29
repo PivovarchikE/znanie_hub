@@ -27,6 +27,31 @@
     cursor: pointer;
   }
 
+  /* Подсветка занятия при переходе со страницы оплат (мигает несколько раз) */
+  @keyframes lessonFlash {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(255, 193, 7, 0); transform: scale(1); }
+    50% { box-shadow: 0 0 0 5px rgba(255, 193, 7, .95), 0 0 18px 6px rgba(255, 193, 7, .6); transform: scale(1.04); }
+  }
+  .lesson-highlight {
+    animation: lessonFlash .9s ease-in-out 4;
+    position: relative;
+    z-index: 2;
+  }
+
+  /* Бейдж оплаты — кнопка: рамка, иконка монеты и реакция на наведение показывают, что он кликабелен */
+  .pay-badge, .pay-dot { font-family: inherit; line-height: 1.1; }
+  .pay-badge-active {
+    cursor: pointer;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, .3);
+    transition: transform .15s ease, box-shadow .15s ease, filter .15s ease;
+  }
+  .pay-badge-active:hover, .pay-badge-active:focus-visible {
+    filter: brightness(.92);
+    transform: translateY(-1px);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, .45), 0 3px 8px rgba(0, 0, 0, .25);
+  }
+  .pay-badge:not(.pay-badge-active), .pay-dot:not(.pay-badge-active) { cursor: default; }
+
   /* Стили для месячной сетки */
   .month-grid {
     display: grid;
@@ -143,6 +168,10 @@
         <button @click="nextPeriod()" type="button" class="btn btn-sm btn-light border-0">Вперед &rarr;</button>
       </div>
 
+      <a href="{% url 'payments:overview' %}" class="btn btn-outline-success shadow-sm rounded-3 px-3">
+        <i class="bi bi-cash-coin me-1"></i>Оплаты
+      </a>
+
       <button @click="openModal()" type="button" class="btn btn-primary d-flex align-items-center gap-2 shadow-sm rounded-3 px-3">
         <span>+ Добавить урок</span>
       </button>
@@ -187,6 +216,10 @@
     </div>
   </div>
 
+  <div class="small text-muted mb-2">
+    <i class="bi bi-hand-index me-1"></i>Чтобы отметить оплату, нажмите на цветной бейдж <span class="badge bg-warning text-dark"><i class="bi bi-cash-coin me-1"></i>Не оплачено</span> на занятии. Остальная часть занятия открывает редактирование.
+  </div>
+
   <!-- 1. СЕТКА НЕДЕЛИ -->
   <div x-show="viewMode === 'week'" class="row row-cols-1 row-cols-md-7 g-2 mb-4">
     <template x-for="(day, index) in days" :key="index">
@@ -200,11 +233,13 @@
           <div class="d-flex flex-column gap-2" style="min-height: 250px;">
             <template x-for="lesson in day.lessons" :key="lesson.id">
               <div
+                :id="'lesson-' + lesson.id"
                 class="card border p-2 schedule-card cursor-pointer rounded-3 position-relative overflow-hidden"
                 :class="{
                   'border-success bg-success-subtle': lesson.status === 'COMPLETED',
                   'border-danger bg-danger-subtle opacity-75': lesson.status === 'CANCELED',
-                  'border-primary-subtle bg-light': lesson.status === 'SCHEDULED'
+                  'border-primary-subtle bg-light': lesson.status === 'SCHEDULED',
+                  'lesson-highlight': String(highlightId) === String(lesson.id)
                 }"
                 @click="editLesson(lesson)"
               >
@@ -215,14 +250,18 @@
                   </div>
                 </template>
 
-                <div class="d-flex align-items-center justify-content-between gap-1 mb-1 flex-nowrap">
+                <div class="d-flex align-items-center justify-content-between gap-1 mb-1 flex-wrap">
                   <span class="badge bg-dark text-white font-monospace text-nowrap px-1.5 py-1" style="font-size: 10px;" x-text="lesson.start_time + '-' + lesson.end_time"></span>
-                  <span
-                    class="badge text-nowrap px-1.5 py-1"
+                  <button
+                    type="button"
+                    x-show="lesson.status !== 'CANCELED'"
+                    class="badge border-0 text-nowrap px-1.5 py-1 pay-badge"
                     style="font-size: 10px;"
-                    :class="lesson.payment_status === 'PAID' ? 'bg-success' : 'bg-warning text-dark'"
-                    x-text="lesson.payment_status === 'PAID' ? 'Оплачено' : 'Не оплачено'">
-                  </span>
+                    :class="paymentBadgeClass(lesson)"
+                    :title="lesson.participants_total ? paymentTitle(lesson) + ' — нажмите, чтобы открыть оплату' : paymentTitle(lesson)"
+                    @click.stop="openPayments(lesson)">
+                    <i class="bi bi-cash-coin me-1"></i><span x-text="paymentLabel(lesson)"></span>
+                  </button>
                 </div>
 
                     <div class="d-flex align-items-center justify-content-between gap-1">
@@ -262,7 +301,7 @@
                 </div>
 
                 <div class="d-flex justify-content-between align-items-center mt-1 gap-1">
-                  <span class="fw-bold text-nowrap" style="font-size: 12px;" x-text="lesson.price + ' BYN'"></span>
+                  <span class="fw-bold text-nowrap" style="font-size: 12px;" x-text="lesson.price + ' BYN' + (lesson.group_id ? ' / уч.' : '')"></span>
                   <span class="badge text-uppercase text-nowrap px-1.5 py-0.5"
                         style="font-size: 9px;"
                         :class="{'bg-secondary': lesson.status === 'SCHEDULED', 'bg-success': lesson.status === 'COMPLETED', 'bg-danger': lesson.status === 'CANCELED'}"
@@ -319,7 +358,7 @@
                   }"
                   class="p-1 rounded border cursor-pointer text-truncate d-flex align-items-center justify-content-between"
                   style="font-size: 10px; line-height: 1.2;"
-                  :title="`${lesson.start_time}-${lesson.end_time}: ${lesson.student_name} (${lesson.subject_name}) — ${lesson.payment_status === 'PAID' ? 'Оплачено' : 'Не оплачено'}`">
+                  :title="`${lesson.start_time}-${lesson.end_time}: ${lesson.group_name || lesson.student_name} (${lesson.subject_name}) — ${paymentTitle(lesson)}`">
 
 <div class="d-flex align-items-center justify-content-between gap-1">
   <!-- Групповой урок (ссылка на группу) -->
@@ -348,12 +387,15 @@
 
                   <!-- ИНДИКАТОР ОПЛАТЫ -->
                   <template x-if="lesson.status !== 'CANCELED'">
-                    <span
-                      class="rounded-circle flex-shrink-0"
-                      :class="lesson.payment_status === 'PAID' ? 'bg-success' : 'bg-warning border border-dark border-opacity-25'"
-                      :title="lesson.payment_status === 'PAID' ? 'Оплачено' : 'Не оплачено'"
-                      style="width: 7px; height: 7px; display: inline-block;">
-                    </span>
+                    <button
+                      type="button"
+                      class="pay-dot border-0 p-0 rounded-circle flex-shrink-0 d-inline-flex align-items-center justify-content-center"
+                      :class="paymentBadgeClass(lesson)"
+                      :title="lesson.participants_total ? paymentTitle(lesson) + ' — нажмите, чтобы открыть оплату' : paymentTitle(lesson)"
+                      style="width: 16px; height: 16px; font-size: 9px;"
+                      @click.stop="openPayments(lesson)">
+                      <i class="bi bi-cash-coin"></i>
+                    </button>
                   </template>
 
                 </div>
@@ -531,7 +573,8 @@
       </div>
 
       <div class="col-md-4">
-        <label class="form-label small fw-semibold">Стоимость (BYN)</label>
+        <label class="form-label small fw-semibold"
+               x-text="form.target_type === 'group' ? 'Стоимость с ученика (BYN)' : 'Стоимость (BYN)'">Стоимость (BYN)</label>
         <input type="text" x-model="form.price_input" class="form-control" placeholder="0.00" required>
       </div>
 
@@ -544,7 +587,8 @@
         </select>
       </div>
 
-      <div class="col-md-4">
+      <!-- Для нового разового урока можно сразу отметить оплату -->
+      <div class="col-md-4" x-show="!form.id && !form.is_recurring">
         <label class="form-label small fw-semibold">Оплата</label>
         <select x-model="form.payment_status" class="form-select">
           <option value="UNPAID">Не оплачено</option>
@@ -623,6 +667,107 @@
     </div>
   </div>
 
+  <!-- Окно оплаты занятия (открывается кликом по бейджу оплаты) -->
+  <div
+    x-show="isPaymentModalOpen"
+    x-cloak
+    class="modal fade show"
+    :class="{ 'd-block': isPaymentModalOpen }"
+    style="background-color: rgba(0,0,0,0.5); z-index: 1055;"
+    @keydown.escape.window="closePayments()"
+    @click.self="closePayments()"
+  >
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg">
+      <div class="modal-content border-0 shadow-lg rounded-4">
+
+        <div class="modal-header border-0 pb-0">
+          <div>
+            <h5 class="modal-title fw-bold"><i class="bi bi-cash-coin text-success me-2"></i>Оплата занятия</h5>
+            <div class="small text-muted mt-1" x-text="paymentLessonTitle"></div>
+          </div>
+          <button type="button" class="btn-close" @click="closePayments()"></button>
+        </div>
+
+        <div class="modal-body">
+          <div class="small text-muted" x-show="paymentsLoading">Загрузка...</div>
+          <div class="small text-danger" x-show="paymentsError" x-text="paymentsError"></div>
+          <div class="alert alert-warning small py-2 mb-2" x-show="paymentsNote" x-text="paymentsNote"></div>
+          <div class="small text-muted" x-show="!paymentsLoading && !paymentsError && participants.length === 0">
+            Нет участников для оплаты.
+          </div>
+
+          <template x-for="p in participants" :key="p.charge_id">
+            <div class="border rounded-3 p-3 mb-2 bg-white">
+              <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                <a class="fw-semibold text-decoration-none" :href="studentPaymentsUrl(p)" x-text="p.name"></a>
+                <span class="badge flex-shrink-0" :class="stateClass(p.state)" x-text="p.state_label"></span>
+              </div>
+
+              <div class="row g-2 text-center small mb-2">
+                <div class="col-4">
+                  <div class="text-muted">Стоимость</div>
+                  <div class="fw-bold" x-text="money(p.amount)"></div>
+                </div>
+                <div class="col-4">
+                  <div class="text-muted">Оплачено</div>
+                  <div class="fw-bold" x-text="money(p.paid)"></div>
+                </div>
+                <div class="col-4">
+                  <div class="text-muted">Осталось</div>
+                  <div class="fw-bold" x-text="money(p.due)"></div>
+                </div>
+              </div>
+
+              <div class="small mb-2">
+                <div class="text-muted" x-show="p.is_custom_amount">Для этого ученика задана своя стоимость занятия.</div>
+                <div class="text-warning-emphasis" x-show="p.is_excluded">Ученик освобождён от оплаты этого занятия.</div>
+                <div class="text-danger" x-show="p.total_debt > 0" x-text="`Долг за проведённые занятия: ${money(p.total_debt)}`"></div>
+                <div class="text-success" x-show="p.free_credit > 0" x-text="`Свободный аванс: ${money(p.free_credit)}`"></div>
+              </div>
+
+              <div class="d-flex flex-wrap gap-2">
+                <button type="button" class="btn btn-sm btn-success" :disabled="paymentsBusy"
+                        x-show="p.due > 0" @click="chargeAction(p, 'mark_paid')">
+                  <i class="bi bi-check-lg me-1"></i><span x-text="`Отметить оплаченным (${money(p.due)})`"></span>
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" :disabled="paymentsBusy"
+                        x-show="p.paid > 0" @click="chargeAction(p, 'unmark')">
+                  <i class="bi bi-arrow-counterclockwise me-1"></i>Снять оплату
+                </button>
+                <a class="btn btn-sm btn-outline-success" :href="studentPaymentsUrl(p, true)">
+                  <i class="bi bi-cash-stack me-1"></i>Оплатить другую сумму
+                </a>
+                <button type="button" class="btn btn-sm btn-outline-primary" :disabled="paymentsBusy"
+                        x-show="!p.is_excluded" @click="changeAmount(p)">
+                  <i class="bi bi-pencil me-1"></i>Изменить стоимость
+                </button>
+                <button type="button" class="btn btn-sm btn-link" :disabled="paymentsBusy"
+                        x-show="p.is_custom_amount && !p.is_excluded" @click="chargeAction(p, 'reset_amount')">
+                  Вернуть стоимость урока
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-warning" :disabled="paymentsBusy"
+                        x-show="!p.is_excluded" @click="chargeAction(p, 'exclude')">
+                  <i class="bi bi-slash-circle me-1"></i>Не платит за занятие
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-primary" :disabled="paymentsBusy"
+                        x-show="p.is_excluded" @click="chargeAction(p, 'include')">
+                  Вернуть оплату
+                </button>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <div class="modal-footer border-0 pt-0">
+          <button type="button" class="btn btn-sm btn-outline-secondary me-auto" @click="openLessonFromPayments()">
+            <i class="bi bi-pencil-square me-1"></i>Редактировать занятие
+          </button>
+          <button type="button" class="btn btn-light" @click="closePayments()">Закрыть</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Модальное окно удаления -->
   <div
     x-show="isDeleteModalOpen"
@@ -690,6 +835,18 @@ function scheduleApp() {
     subjects: [],
     rawLessons: [],
 
+    // Оплаты участников открытого урока
+    participants: [],
+    paymentsLoading: false,
+    paymentsBusy: false,
+    paymentsError: '',
+    paymentsNote: '',
+    isPaymentModalOpen: false,
+    paymentLesson: null,
+
+    // id занятия, которое подсвечивается после перехода со страницы оплат
+    highlightId: null,
+
     // Поиск и видимость состава группы в модальном окне
     studentSearchQuery: '',
     groupSearchQuery: '',
@@ -753,6 +910,18 @@ function scheduleApp() {
       return this.groups.find(g => String(g.id) === String(this.form.group_id));
     },
 
+    get paymentLessonTitle() {
+      const l = this.paymentLesson;
+      if (!l) return '';
+      const [y, m, d] = String(l.date).split('-');
+      return [
+        `${d}.${m}.${y}`,
+        `${l.start_time}–${l.end_time}`,
+        l.group_name || l.student_name,
+        l.subject_name
+      ].filter(Boolean).join(' · ');
+    },
+
     // --- ИНИЦИАЛИЗАЦИЯ ---
 
     init() {
@@ -776,8 +945,33 @@ function scheduleApp() {
         console.error("Ошибка парсинга контекста Django:", err);
       }
 
+      // Переход со страницы оплат: ?date=YYYY-MM-DD&lesson=ID — открыть неделю занятия и подсветить его
+      const params = new URLSearchParams(window.location.search);
+      const targetDate = params.get('date');
+      const targetLesson = params.get('lesson');
+      if (targetDate && /^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+        const [y, m, d] = targetDate.split('-').map(Number);
+        this.currentDate = new Date(y, m - 1, d);
+      }
+
       this.syncControlsWithCurrentDate();
-      this.fetchScheduleData();
+      this.fetchScheduleData().then(() => {
+        if (targetLesson) this.flashLesson(targetLesson);
+      });
+
+      // Чтобы при обновлении страницы подсветка не повторялась
+      if (targetDate || targetLesson) {
+        history.replaceState(null, '', window.location.pathname);
+      }
+    },
+
+    flashLesson(lessonId) {
+      this.highlightId = String(lessonId);
+      this.$nextTick(() => {
+        const el = document.getElementById(`lesson-${lessonId}`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+      setTimeout(() => { this.highlightId = null; }, 4000);
     },
 
     syncControlsWithCurrentDate() {
@@ -1016,6 +1210,143 @@ function scheduleApp() {
       this.isModalOpen = true;
     },
 
+    // --- ОКНО ОПЛАТЫ ---
+
+    openPayments(lesson) {
+      if (!lesson.participants_total) return;
+      this.paymentLesson = lesson;
+      this.isPaymentModalOpen = true;
+      this.loadPayments(lesson.id);
+    },
+
+    closePayments() {
+      this.isPaymentModalOpen = false;
+      this.participants = [];
+      this.paymentsError = '';
+      this.paymentsNote = '';
+    },
+
+    openLessonFromPayments() {
+      const lesson = this.paymentLesson;
+      this.closePayments();
+      if (lesson) this.editLesson(lesson);
+    },
+
+    // --- ОПЛАТЫ ---
+
+    getCsrfToken() {
+      const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+      return match ? decodeURIComponent(match[1]) : '';
+    },
+
+    money(value) {
+      return `${Number(value).toFixed(2)} BYN`;
+    },
+
+    // Подпись статуса оплаты в сетке календаря
+    paymentLabel(lesson) {
+      if (!lesson.participants_total) return 'Без оплаты';
+      if (lesson.group_id) return `Опл. ${lesson.participants_paid}/${lesson.participants_total}`;
+      if (lesson.payment_status === 'PAID') return 'Оплачено';
+      if (lesson.payment_status === 'PARTIAL') return 'Частично';
+      return 'Не оплачено';
+    },
+
+    paymentTitle(lesson) {
+      if (!lesson.participants_total) return 'Без оплаты';
+      const sum = `${this.money(lesson.paid_amount)} из ${this.money(lesson.total_amount)}`;
+      if (lesson.group_id) {
+        return `Оплатили ${lesson.participants_paid} из ${lesson.participants_total}: ${sum}`;
+      }
+      return `${this.paymentLabel(lesson)}: ${sum}`;
+    },
+
+    paymentClass(lesson) {
+      if (!lesson.participants_total) return 'bg-secondary';
+      return this.stateClass(lesson.payment_status);
+    },
+
+    stateClass(state) {
+      return {
+        PAID: 'bg-success',
+        PARTIAL: 'bg-info text-dark',
+        UNPAID: 'bg-warning text-dark'
+      }[state] || 'bg-secondary';
+    },
+
+    // Класс бейджа/кнопки оплаты: цвет по статусу, кликабельность — только если есть участники
+    paymentBadgeClass(lesson) {
+      const base = this.paymentClass(lesson);
+      const text = base.includes('text-dark') ? '' : ' text-white';
+      return base + text + (lesson.participants_total ? ' pay-badge-active' : '');
+    },
+
+    studentPaymentsUrl(participant, preselect = false) {
+      const url = `{% url 'payments:student' 0 %}`.replace('0', participant.student_id);
+      return preselect ? `${url}?charge=${participant.charge_id}` : url;
+    },
+
+    async loadPayments(lessonId) {
+      this.participants = [];
+      this.paymentsError = '';
+      this.paymentsNote = '';
+      this.paymentsLoading = true;
+      try {
+        const url = `{% url 'payments:api_lesson' 0 %}`.replace('0', lessonId);
+        const response = await fetch(url);
+        if (!response.ok) throw new Error('bad response');
+        const data = await response.json();
+        // Пока шёл запрос, могли открыть другой урок
+        if (String(this.paymentLesson?.id) !== String(lessonId)) return;
+        this.participants = data.participants;
+      } catch (err) {
+        console.error('Ошибка загрузки оплат:', err);
+        this.paymentsError = 'Не удалось загрузить данные об оплате.';
+      } finally {
+        this.paymentsLoading = false;
+      }
+    },
+
+    changeAmount(participant) {
+      const value = prompt(`Стоимость занятия для ученика ${participant.name}, BYN:`, participant.amount);
+      if (value === null || value.trim() === '') return;
+      this.chargeAction(participant, 'set_amount', value);
+    },
+
+    async chargeAction(participant, action, amount = null) {
+      const lessonId = this.paymentLesson?.id;
+      this.paymentsBusy = true;
+      this.paymentsError = '';
+      this.paymentsNote = '';
+      try {
+        const url = `{% url 'payments:api_charge' 0 %}`.replace('0', participant.charge_id);
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRFToken': this.getCsrfToken(),
+            'X-Requested-With': 'XMLHttpRequest'
+          },
+          body: JSON.stringify({ action: action, amount: amount })
+        });
+        const result = await response.json();
+        if (!result.success) {
+          this.paymentsError = result.message || 'Не удалось изменить оплату.';
+          return;
+        }
+        if (String(this.paymentLesson?.id) === String(lessonId)) {
+          this.participants = result.participants;
+          this.paymentsNote = result.note || '';
+        }
+        await this.fetchScheduleData();
+      } catch (err) {
+        console.error('Ошибка изменения оплаты:', err);
+        this.paymentsError = 'Не удалось связаться с сервером.';
+      } finally {
+        this.paymentsBusy = false;
+      }
+    },
+
     resetForm() {
       this.overlapWarning = null;
       this.lastUpdateMode = 'this_only';
@@ -1116,7 +1447,8 @@ function scheduleApp() {
         end_time: this.form.end_time,
         price: this.parsePrice(this.form.price_input),
         status: this.form.status,
-        payment_status: this.form.payment_status,
+        // Оплату сохранённого урока меняют только кнопками в блоке «Оплата занятия»
+        payment_status: (!this.form.id && !this.form.is_recurring) ? this.form.payment_status : null,
         topic: this.form.topic,
         is_recurring: this.form.is_recurring,
         days_of_week: this.form.days_of_week,
