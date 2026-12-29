@@ -4,6 +4,7 @@ from datetime import date
 
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models.fields.reverse_related import ManyToOneRel
 from django.db.models.functions import Now
 from django.utils.timezone import now
 from django.contrib.auth.models import AbstractUser, UserManager
@@ -42,16 +43,16 @@ class BaseModel(models.Model):
                 related_obj.delete()
 
     def _get_related_objects(self):
-        """Вспомогательный метод для поиска всех связанных объектов (Reverse FK)"""
+        """Обратные FK и OneToOne с каскадным удалением. M2M не трогаем:
+        их разрывают через .remove()/.clear(), иначе удаление одной записи
+        каскадом уносит связанные с ней объекты других владельцев."""
         for rel in self._meta.related_objects:
-            accessor_name = rel.get_accessor_name()
+            if not isinstance(rel, ManyToOneRel):
+                continue
+            if rel.on_delete in (models.SET_NULL, models.PROTECT):
+                continue
             try:
-                # Если это связь OneToOne или ForeignKey
-                related_manager = getattr(self, accessor_name)
-                if hasattr(related_manager, 'all'):
-                    yield from related_manager.all()
-                else:
-                    yield related_manager
+                yield from getattr(self, rel.get_accessor_name()).all()
             except Exception:
                 continue
 

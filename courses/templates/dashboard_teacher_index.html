@@ -137,7 +137,7 @@
                                     </td>
                                 <td>{{ student.school_class.number }} класс</td>
                                 <td>
-                                    {% for grp in student.student_groups.all %}
+                                    {% for grp in student.teacher_groups %}
                                         <a href="{% url 'group_detail' grp.id %}"
                                            class="badge text-dark text-decoration-none me-1">
                                             {{ grp.name }}

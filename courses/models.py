@@ -112,6 +112,12 @@ class TrainingSession(BaseModel):
     solved_count = models.PositiveIntegerField(default=0)
     correct_count = models.PositiveIntegerField(default=0)
 
+    homework = models.ForeignKey(
+        'courses.Homework', null=True, blank=True,
+        on_delete=models.SET_NULL, related_name='sessions',
+        verbose_name="Домашнее задание",
+    )
+
     # Храним детали ответов: [{"q": "5+5", "a": "10", "is_correct": True, "user_a": "10"}, ...]
     detailed_results = models.JSONField(default=list)
 
@@ -208,9 +214,7 @@ class Homework(BaseModel):
 
     def get_status_for_student(self, student_user):
         if self.hw_type == 'simulator':
-            return TrainingSession.objects.filter(
-                student=student_user, config=self.simulator_config, end_time__isnull=False
-            ).exists()
+            return self.sessions.filter(end_time__isnull=False).exists()
         if self.hw_type == 'practice':
             return self.actual_score is not None
         if self.hw_type in ('theory', 'interactive_theory'):

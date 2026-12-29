@@ -23,8 +23,8 @@
             <div class="min-w-0">
                 <h2 class="fw-bold mb-1 text-break">{{ student.user.full_name }}</h2>
                 <p class="text-muted mb-0">
-                    {{ student.school_class.number }} класс |
-                    Предметы: {% for s in student.subjects.all %}{{ s.name }}{% if not forloop.last %}, {% endif %}{% endfor %}
+                    {% if student.school_class %}{{ student.school_class.number }} класс{% endif %} |
+                    Предметы: {% for s in teacher_subjects %}{{ s.name }}{% if not forloop.last %}, {% endif %}{% endfor %}
                 </p>
             </div>
             <div class="d-flex gap-2 flex-shrink-0">
